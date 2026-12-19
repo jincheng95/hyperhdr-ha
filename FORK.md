@@ -23,8 +23,9 @@ v1.0.0.1      fork, first change on top of upstream 1.0.0
 v1.2.1        upstream
 v1.2.1.1      fork, rebuilt on upstream 1.2.1
 v1.3.3        upstream
-v1.3.3.1      fork, rebuilt on upstream 1.3.3               <- current
+v1.3.3.1      fork, rebuilt on upstream 1.3.3
 v1.3.3.2      fork, second change on the same base
+v1.3.5.1      fork, rebuilt on upstream 1.3.5               <- current
 ```
 
 Ordering is monotonic under HACS's `AwesomeVersion` comparison, which compares segment by
@@ -44,7 +45,7 @@ must carry a `hyperhdr.zip` asset whose contents sit at the **zip root** (`manif
 `__init__.py`, …) — HACS unpacks that into `custom_components/hyperhdr/`.
 
 ```sh
-VERSION=1.3.3.2                       # bump the fourth segment
+VERSION=1.3.5.2                       # bump the fourth segment
 # edit custom_components/hyperhdr/manifest.json -> "version": "$VERSION"
 git commit -am "chore: bump manifest to $VERSION"
 rm -f hyperhdr.zip
@@ -69,14 +70,11 @@ Conflict-prone files:
 - `hacs.json` can conflict on `name`.
 - `manifest.json` also conflicts when upstream adds a key beside `documentation`, as v1.3.1 did
   with `dependencies: ["ffmpeg"]`. Keep upstream's key and the fork's URL.
-- `smoothing_config.py` conflicts if upstream touches `async_patch_smoothing_config`. Keep the
-  full-config guard unless upstream now sends whole configs itself.
-- `select.py` conflicts if upstream touches `_async_set_auto_enabled`. Keep the call to
-  `async_patch_config_section`.
 
 After every merge, grep the integration for `async_set_config` and
-`async_update_smoothing_config`. The only hit should be the one inside
-`async_patch_config_section`. Any other hit is a new partial write that needs the guard.
+`async_update_smoothing_config`. The only `setconfig` call should be the one inside
+upstream's `config_write.async_write_config_section`. Any other hit is a partial write that
+would reset the instance config.
 
 ## Local changes vs upstream
 
@@ -94,46 +92,22 @@ toward white on every brightness change. #119 also caches the full-brightness RG
 session and floors solid-colour brightness at 12. The fork took upstream's `light.py` verbatim
 in v1.2.1.1 and now carries no change to it.
 
-### `smoothing_config.py`, `select.py` — config writes send the whole config
+### `smoothing_config.py`, `select.py` — no fork delta
 
-Upstream v1.1.0 (#115) added nine smoothing entities, disabled by default. Each one writes
-through `async_patch_smoothing_config`. Upstream calls the library's
-`async_update_smoothing_config`, which sends `config/setconfig` with a smoothing-only fragment.
+HyperHDR's `setconfig` treats its payload as the whole instance config. A fragment fails schema
+validation, auto-correct re-creates every missing required section (`leds`, `device`, `network`,
+`general`) from defaults, and the result is saved. A smoothing-only write reset the 241-LED
+layout on 2026-08-23.
 
-HyperHDR does not merge that fragment. `InstanceConfig::saveSettings(config, correct=true)`
-validates it against the full instance schema and fails, so it auto-corrects the config
-(`sources/base/InstanceConfig.cpp`). The `leds`, `device`, `network` and `general` schemas are
-all required. The schema checker re-creates each missing required section from its defaults
-(`sources/json-utils/jsonschema/QJsonSchemaChecker.cpp`). The corrected config is then saved.
-One smoothing toggle would therefore reset the 241-LED layout, the device settings and the network auth.
-A partial write did exactly that on 2026-08-23.
+The fork carried a full-config guard (`async_patch_config_section`) from v1.1.0.x to v1.3.3.1.
+Upstream v1.3.5 (#139, issue #137) ships the same read-modify-write in `config_write.py`, used
+by the smoothing entities and the HDR Tone Mapping select, so the fork took upstream's files
+verbatim in v1.3.5.1. Upstream refuses a write only when `device` or `leds` is missing from the
+`getconfig` reply (the fork also checked `network` and `general`). A real `getconfig` reply
+carries all four, so the narrower check changes nothing in practice.
 
-The entities register on this install because the server has `localAdminAuth: false`. HyperHDR
-grants LAN clients admin rights, so `getconfig` succeeds without a password.
-
-The fork adds `async_patch_config_section(client, section, **fields)`, a read-modify-write:
-
-1. Call `getconfig` and take the full config from `info`.
-2. Refuse the write and log a warning if `leds`, `device`, `network`, `general` or the target
-   section is missing.
-3. Merge the new fields into the target section on a deep copy.
-4. Send the whole config back with `setconfig`.
-5. Return the merged section, or `None` if the write was refused or failed.
-
-`async_patch_smoothing_config` calls it with `smoothing`, then re-reads smoothing (or keeps the
-merged values if the re-read fails) and notifies the entities. Its signature and `bool` return
-are unchanged, so the callers in `number.py`, `select.py` and `switch.py` work as before.
-
-Upstream v1.3.1 (#121) added the HDR Tone Mapping Mode select, enabled by default and registered
-on every instance. Its Auto option wrote an `automaticToneMapping`-only fragment through
-`setconfig`, and so did Off/On whenever Auto was active. The fork routes
-`_async_set_auto_enabled` through `async_patch_config_section` instead. Plain Off/On with Auto
-inactive uses the `videomodehdr` command and never touched the config.
-
-No other code path in the integration sends `setconfig`.
-
-The HyperHDR web UI also saves whole configs. An API write and a UI save can overwrite each
-other, so the last writer wins.
+The entities register on this install because the server has `localAdminAuth: false`. The web
+UI also saves whole configs, so an API write and a UI save can overwrite each other.
 
 ### Upstream v1.3.x — taken as is
 
@@ -141,6 +115,11 @@ The LED Colors camera now serves HLS by transcoding to H.264 with ffmpeg (#120, 
 the manifest depends on Home Assistant's `ffmpeg` integration. The HyperHDR version warning
 cutoff moved to 22.0.0.0. Upstream also committed a stray `tools.yaml` (a Portainer tool list)
 at the repo root. The fork keeps it to avoid a standing delta, and it never reaches the zip.
+
+v1.3.4 and v1.3.5 retry instances that fail to connect at startup (#132), log in before
+`getconfig` when an admin password is set (#129), make camera and priority light names
+translatable (#133), and move to `hyperhdr-py-sickkick` 0.2.4. Upstream also committed a stray
+`smoothing_config-137.patch` at the repo root, kept for the same reason as `tools.yaml`.
 
 ### Deliberately NOT changed
 
