@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import logging
 from typing import Any
 
@@ -11,6 +10,7 @@ from hyperhdr import client
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
+from .config_write import async_write_config_section, full_instance_config
 from .const import (
     CONF_INSTANCE_CLIENTS,
     CONF_SMOOTHING_CONFIGS,
@@ -33,29 +33,37 @@ async def async_ensure_config_auth(
 ) -> bool:
     """Ensure the client can call config get/set.
 
-    Tries getconfig first. If authorization is required and an admin password
-    is configured, logs in with that password and retries.
+    When an admin password is configured, log in with it before calling
+    getconfig. Probing getconfig first makes HyperHDR answer "No
+    Authorization", which the client library logs as a WARNING even though
+    the login that follows succeeds (#129). Without a password, getconfig is
+    tried as-is (works when HyperHDR does not require admin auth).
     """
-    response = await hyperhdr_client.async_get_config()
-    if client.ResponseOK(response):
-        return True
+    if admin_password:
+        login_resp = await hyperhdr_client.async_login(password=admin_password)
+        if not client.LoginResponseOK(login_resp):
+            # The password may be wrong but unnecessary (admin auth disabled on
+            # the server), so still try getconfig before giving up.
+            response = await hyperhdr_client.async_get_config()
+            if client.ResponseOK(response):
+                _LOGGER.debug(
+                    "HyperHDR admin password login failed, but config is "
+                    "readable without it"
+                )
+                return True
+            _LOGGER.warning(
+                "HyperHDR admin password login failed; smoothing config controls "
+                "will be unavailable"
+            )
+            return False
 
-    error = (response or {}).get("error") if isinstance(response, dict) else None
-    needs_auth = isinstance(error, str) and "authorization" in error.lower()
-    if not needs_auth or not admin_password:
-        _LOGGER.debug(
-            "HyperHDR config getconfig failed (auth_needed=%s, password_set=%s): %s",
-            needs_auth,
-            bool(admin_password),
-            error,
-        )
-        return False
+        response = await hyperhdr_client.async_get_config()
+        if client.ResponseOK(response):
+            return True
 
-    login_resp = await hyperhdr_client.async_login(password=admin_password)
-    if not client.LoginResponseOK(login_resp):
         _LOGGER.warning(
-            "HyperHDR admin password login failed; smoothing config controls "
-            "will be unavailable"
+            "HyperHDR config getconfig failed after admin login: %s",
+            (response or {}).get("error") if isinstance(response, dict) else None,
         )
         return False
 
@@ -63,8 +71,8 @@ async def async_ensure_config_auth(
     if client.ResponseOK(response):
         return True
 
-    _LOGGER.warning(
-        "HyperHDR config getconfig still failed after admin login: %s",
+    _LOGGER.debug(
+        "HyperHDR config getconfig failed and no admin password is set: %s",
         (response or {}).get("error") if isinstance(response, dict) else None,
     )
     return False
@@ -83,43 +91,31 @@ async def async_load_smoothing_config(
     return await hyperhdr_client.async_get_smoothing_config()
 
 
-_REQUIRED_CONFIG_SECTIONS = ("leds", "device", "network", "general")
-
-
-async def async_patch_config_section(
-    hyperhdr_client: client.HyperHDRClient,
-    section: str,
-    **fields: Any,
+async def _async_write_smoothing_fields(
+    hyperhdr_client: client.HyperHDRClient, **fields: Any
 ) -> dict[str, Any] | None:
-    """Patch one config section by rewriting the full instance config.
+    """Merge ``fields`` into smoothing and save the full instance config.
 
-    HyperHDR's setconfig auto-corrects a partial config by re-defaulting every
-    required section (leds, device, network, general), so only whole configs
-    are sent. Returns the merged section, or None when the write is refused
-    or fails.
+    hyperhdr-py 0.2.3's ``async_update_smoothing_config`` sends only the
+    smoothing section, which makes HyperHDR reset every other section to its
+    defaults (#137), so the write is done here with the full config.
     """
-    response = await hyperhdr_client.async_get_config()
-    full = (response or {}).get("info") if client.ResponseOK(response) else None
+    current = full_instance_config(await hyperhdr_client.async_get_config())
+    smoothing = current.get("smoothing") if current else None
+    if not isinstance(smoothing, dict):
+        return None
+    merged = {**smoothing, **fields}
     if (
-        not isinstance(full, dict)
-        or not all(key in full for key in _REQUIRED_CONFIG_SECTIONS)
-        or not isinstance(full.get(section), dict)
+        await async_write_config_section(
+            hyperhdr_client, "smoothing", merged, current_config=current
+        )
+        is None
     ):
-        _LOGGER.warning(
-            "Refusing %s write: getconfig did not return a full config", section
-        )
         return None
-
-    full = copy.deepcopy(full)
-    full[section] = {**full[section], **fields}
-
-    if not client.ResponseOK(await hyperhdr_client.async_set_config(config=full)):
-        _LOGGER.warning(
-            "Failed to update HyperHDR %s config fields %s", section, list(fields)
-        )
-        return None
-
-    return full[section]
+    # Re-read so server-side normalization is reflected; this also refreshes
+    # the client's cached smoothing object.
+    refreshed = await hyperhdr_client.async_get_smoothing_config()
+    return refreshed if refreshed is not None else merged
 
 
 async def async_patch_smoothing_config(
@@ -129,19 +125,19 @@ async def async_patch_smoothing_config(
     instance_num: int,
     **fields: Any,
 ) -> bool:
-    """Patch smoothing fields and notify the smoothing entities."""
+    """Merge-patch smoothing config and notify entities."""
     entry_data = hass.data[DOMAIN][entry_id]
     hyperhdr_client: client.HyperHDRClient = entry_data[CONF_INSTANCE_CLIENTS][
         instance_num
     ]
-
-    merged = await async_patch_config_section(hyperhdr_client, "smoothing", **fields)
-    if merged is None:
+    updated = await _async_write_smoothing_fields(hyperhdr_client, **fields)
+    if updated is None:
+        _LOGGER.warning(
+            "Failed to update HyperHDR smoothing config fields %s",
+            list(fields),
+        )
         return False
 
-    updated = await hyperhdr_client.async_get_smoothing_config()
-    if updated is None:
-        updated = merged
     entry_data.setdefault(CONF_SMOOTHING_CONFIGS, {})[instance_num] = updated
     async_dispatcher_send(
         hass,

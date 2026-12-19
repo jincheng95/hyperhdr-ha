@@ -17,7 +17,7 @@
     "hyperhdr"
   ],
   "requirements": [
-    "hyperhdr-py-sickkick==0.2.3"
+    "hyperhdr-py-sickkick==0.2.4"
   ],
   "ssdp": [
     {
@@ -25,5 +25,5 @@
       "st": "urn:hyperhdr.eu:device:basic:1"
     }
   ],
-  "version": "1.3.3.1"
+  "version": "1.3.5.1"
 }
