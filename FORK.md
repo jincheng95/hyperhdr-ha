@@ -25,7 +25,8 @@ v1.2.1.1      fork, rebuilt on upstream 1.2.1
 v1.3.3        upstream
 v1.3.3.1      fork, rebuilt on upstream 1.3.3
 v1.3.3.2      fork, second change on the same base
-v1.3.5.1      fork, rebuilt on upstream 1.3.5               <- current
+v1.3.5.1      fork, rebuilt on upstream 1.3.5
+v1.4.5.1      fork, rebuilt on upstream 1.4.5               <- current
 ```
 
 Ordering is monotonic under HACS's `AwesomeVersion` comparison, which compares segment by
@@ -45,7 +46,7 @@ must carry a `hyperhdr.zip` asset whose contents sit at the **zip root** (`manif
 `__init__.py`, …) — HACS unpacks that into `custom_components/hyperhdr/`.
 
 ```sh
-VERSION=1.3.5.2                       # bump the fourth segment
+VERSION=1.4.5.2                       # bump the fourth segment
 # edit custom_components/hyperhdr/manifest.json -> "version": "$VERSION"
 git commit -am "chore: bump manifest to $VERSION"
 rm -f hyperhdr.zip
@@ -109,7 +110,7 @@ carries all four, so the narrower check changes nothing in practice.
 The entities register on this install because the server has `localAdminAuth: false`. The web
 UI also saves whole configs, so an API write and a UI save can overwrite each other.
 
-### Upstream v1.3.x — taken as is
+### Upstream v1.3.x and v1.4.x — taken as is
 
 The LED Colors camera now serves HLS by transcoding to H.264 with ffmpeg (#120, #123, #126), so
 the manifest depends on Home Assistant's `ffmpeg` integration. The HyperHDR version warning
@@ -120,6 +121,10 @@ v1.3.4 and v1.3.5 retry instances that fail to connect at startup (#132), log in
 `getconfig` when an admin password is set (#129), make camera and priority light names
 translatable (#133), and move to `hyperhdr-py-sickkick` 0.2.4. Upstream also committed a stray
 `smoothing_config-137.patch` at the repo root, kept for the same reason as `tools.yaml`.
+
+v1.4.5 closes the LED Colors imagestream 30 s after the last viewer leaves (#131), so HyperHDR
+stops JPEG-encoding frames nobody watches. The first snapshot after an idle spell waits up to
+3 s for a fresh frame. It also adds a Basque translation (#145).
 
 ### Deliberately NOT changed
 
